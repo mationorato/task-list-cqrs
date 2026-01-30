@@ -4,20 +4,86 @@ This document explains how to add new features to the Task List app following th
 
 ## Architecture Overview
 
-```
-Frontend (React)                    Backend (Phoenix/Commanded)
-─────────────────                   ───────────────────────────
+This app uses **CQRS** (Command Query Responsibility Segregation): writes and reads follow completely separate paths.
 
-  Components ──▶ Hooks ──▶ API      Commands ──▶ Aggregate ──▶ Events
-       ▲                   │             ▲           │            │
-       │                   │             │           │            ▼
-       │                   │        POST /api/commands      EventStore
-       │                   │             │                       │
-       │                   ▼             │                       ▼
-       └─────────── Queries ◀───── GET /api/queries ◀───── Projector ──▶ ReadModel
+### Write Path (Commands)
+
+When the user performs an action (create, update, delete):
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ FRONTEND                                                                    │
+│                                                                             │
+│   User Action ──▶ Component ──▶ Hook ──▶ API call                          │
+│                                              │                              │
+└──────────────────────────────────────────────┼──────────────────────────────┘
+                                               │ POST /api/commands
+                                               ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ BACKEND                                                                     │
+│                                                                             │
+│   CommandController ──▶ Router ──▶ Aggregate ──▶ Projector                 │
+│        │                             │    │          │                      │
+│        │                             │    │          │ update               │
+│        ▼                             │    ▼          ▼                      │
+│   validate JSON               validate   emit    ┌───────┐                  │
+│   build struct                business   events  │ Read  │                  │
+│                               rules              │ Model │                  │
+└──────────────────────────────────┼───────────────┴───┬───┴──────────────────┘
+                                   │ append            │
+                                   ▼                   ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ DATABASES                                                                   │
+│                                                                             │
+│   ┌─────────────┐                              ┌─────────────┐              │
+│   │ EventStore  │  (immutable event log)       │  Postgres   │ (queryable) │
+│   │ (Postgres)  │                              │  ReadModel  │              │
+│   └─────────────┘                              └─────────────┘              │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Key Principle**: Commands represent intent (what the user wants to do), Events represent facts (what happened). Never skip steps in this flow.
+### Read Path (Queries)
+
+When the user loads data:
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ FRONTEND                                                                    │
+│                                                                             │
+│   Component ◀── Hook ◀── API call                                          │
+│   (render)      (state)      │                                              │
+└──────────────────────────────┼──────────────────────────────────────────────┘
+                               │ GET /api/queries
+                               ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ BACKEND                                                                     │
+│                                                                             │
+│   QueryController ──▶ Repo.all() ──────────────────────┐                   │
+│                                                         │ SELECT            │
+└─────────────────────────────────────────────────────────┼───────────────────┘
+                                                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ DATABASES                                                                   │
+│                                                                             │
+│                                                ┌─────────────┐              │
+│                                                │  Postgres   │ (queryable) │
+│                                                │  ReadModel  │              │
+│                                                └─────────────┘              │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Key Concepts
+
+| Concept | Purpose |
+|---------|---------|
+| **Command** | Intent - what the user wants to do (imperative: `CreateTask`) |
+| **Event** | Fact - what happened (past tense: `TaskCreated`) |
+| **Aggregate** | Business logic - validates commands, emits events |
+| **EventStore** | Immutable log of all events (source of truth) |
+| **Projector** | Listens to events, updates read model |
+| **ReadModel** | Denormalized tables optimized for queries |
 
 ## Adding a New Feature (Full Stack)
 
